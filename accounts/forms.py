@@ -5,4 +5,4 @@ from .models import User
 class SignUpForm(UserCreationForm):
     class Meta:
         model = User
-        fields = ('username', 'email', 'phone', 'unit', 'role', 'password1', 'password2')
+        fields = ('username', 'email', 'phone', 'unit', 'password1', 'password2')
