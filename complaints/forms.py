@@ -1,4 +1,5 @@
 from django import forms
+from django.core.validators import FileExtensionValidator
 from .models import Complaint, ComplaintUpdate
 
 class ComplaintForm(forms.ModelForm):
@@ -8,6 +9,15 @@ class ComplaintForm(forms.ModelForm):
         widgets = {
             'description': forms.Textarea(attrs={'rows':4}),
         }
+
+    attachment = forms.FileField(required=False, validators=[
+        FileExtensionValidator(['jpg', 'jpeg', 'png', 'pdf'])])
+
+    def clean_attachment(self):
+        f = self.cleaned_data.get('attachment')
+        if f and f.size > 5 * 1024 * 1024:
+            raise forms.ValidationError('Maximum file size is 5 MB.')
+        return f
 
 class ComplaintUpdateForm(forms.ModelForm):
     class Meta:

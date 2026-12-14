@@ -1,7 +1,7 @@
 from django.urls import path
 from .views import (
     dashboard, complaint_create, complaint_list, complaint_detail,
-    complaint_assign, complaint_update
+    complaint_assign, complaint_update, attachment_download
 )
 
 urlpatterns = [
@@ -11,4 +11,5 @@ urlpatterns = [
     path('complaints/<int:pk>/', complaint_detail, name='detail'),
     path('complaints/<int:pk>/assign/', complaint_assign, name='assign'),
     path('complaints/<int:pk>/update/', complaint_update, name='update'),
+    path('attachments/<int:pk>/', attachment_download, name='attachment'),
 ]

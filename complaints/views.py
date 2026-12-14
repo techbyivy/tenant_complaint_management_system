@@ -1,10 +1,13 @@
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
-from django.db.models import Count
-from .models import Complaint, ComplaintUpdate
+from django.db.models import Count, Q
+from django.http import FileResponse, Http404
+from django.views.decorators.http import require_POST
+from .models import Complaint, ComplaintUpdate, Attachment
 from .forms import ComplaintForm, ComplaintUpdateForm
-from .services import assign_to_manager, update_status, set_due_date
+from .services import assign_to_manager, update_status, set_due_date, notify_tenant
+from .choices import STATUS_CHOICES
 
 def is_manager(user): return hasattr(user, 'role') and user.role in ['MANAGER','ADMIN']
 def is_tenant(user): return hasattr(user, 'role') and user.role == 'TENANT'
@@ -23,12 +26,14 @@ def dashboard(request):
 @user_passes_test(is_tenant)
 def complaint_create(request):
     if request.method == 'POST':
-        form = ComplaintForm(request.POST)
+        form = ComplaintForm(request.POST, request.FILES)
         if form.is_valid():
             complaint = form.save(commit=False)
             complaint.tenant = request.user
             complaint.save()
             set_due_date(complaint)
+            if form.cleaned_data['attachment']:
+                Attachment.objects.create(complaint=complaint, file=form.cleaned_data['attachment'])
             messages.success(request, f"Complaint submitted: {complaint.tracking_number}")
             return redirect('complaints:detail', pk=complaint.pk)
     else:
@@ -41,7 +46,14 @@ def complaint_list(request):
         qs = Complaint.objects.all().order_by('-created_at')
     else:
         qs = Complaint.objects.filter(tenant=request.user).order_by('-created_at')
-    return render(request, 'complaints/complaint_list.html', {'complaints': qs})
+    status = request.GET.get('status', '')
+    q = request.GET.get('q', '').strip()
+    if status:
+        qs = qs.filter(status=status)
+    if q:
+        qs = qs.filter(Q(title__icontains=q) | Q(tracking_number__icontains=q))
+    return render(request, 'complaints/complaint_list.html',
+                  {'complaints': qs, 'statuses': STATUS_CHOICES, 'status': status, 'q': q})
 
 @login_required
 def complaint_detail(request, pk):
@@ -50,13 +62,16 @@ def complaint_detail(request, pk):
         messages.error(request, "Not authorized.")
         return redirect('complaints:list')
     updates = ComplaintUpdate.objects.filter(complaint=complaint).order_by('-created_at')
-    return render(request, 'complaints/complaint_detail.html', {'complaint': complaint, 'updates': updates})
+    return render(request, 'complaints/complaint_detail.html', {'complaint': complaint, 'updates': updates,
+                   'form': ComplaintUpdateForm(initial={'status': complaint.status})})
 
 @login_required
 @user_passes_test(is_manager)
+@require_POST
 def complaint_assign(request, pk):
     complaint = get_object_or_404(Complaint, pk=pk)
     assign_to_manager(complaint, request.user)
+    notify_tenant(complaint, 'email/complaint_ack.txt', 'Complaint acknowledged')
     messages.info(request, "Complaint acknowledged and assigned to you.")
     return redirect('complaints:detail', pk=pk)
 
@@ -71,6 +86,15 @@ def complaint_update(request, pk):
         upd.actor = request.user
         upd.save()
         update_status(complaint, upd.status)
+        template = 'email/complaint_resolved.txt' if upd.status == 'RES' else 'email/complaint_update.txt'
+        notify_tenant(complaint, template, 'Complaint update')
         messages.success(request, "Status updated.")
         return redirect('complaints:detail', pk=pk)
     return render(request, 'complaints/complaint_detail.html', {'complaint': complaint, 'form': form})
+
+@login_required
+def attachment_download(request, pk):
+    item = get_object_or_404(Attachment, pk=pk)
+    if not is_manager(request.user) and item.complaint.tenant != request.user:
+        raise Http404
+    return FileResponse(item.file.open('rb'), as_attachment=True)

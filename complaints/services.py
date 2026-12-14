@@ -1,3 +1,5 @@
+from django.core.mail import send_mail
+from django.template.loader import render_to_string
 from django.utils import timezone
 
 ESCALATION_RULES = {
@@ -25,3 +27,11 @@ def update_status(complaint, status):
     if status == 'RES':
         complaint.resolved_at = timezone.now()
     complaint.save()
+
+
+def notify_tenant(complaint, template, subject):
+    """Email the tenant. A mail failure never blocks the request."""
+    if complaint.tenant.email:
+        body = render_to_string(template, {'complaint': complaint, 'tenant': complaint.tenant})
+        send_mail(f"{subject} ({complaint.tracking_number})", body, None,
+                  [complaint.tenant.email], fail_silently=True)

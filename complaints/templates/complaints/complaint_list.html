@@ -1,5 +1,12 @@
 {% extends 'complaints/base.html' %}
 {% block content %}
+<form method="get">
+  <input name="q" value="{{ q }}" placeholder="Title or tracking number">
+  <select name="status"><option value="">All statuses</option>
+    {% for value, label in statuses %}<option value="{{ value }}" {% if value == status %}selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select>
+  <button>Search</button>
+</form>
 <h2>Complaints</h2>
 <table class="table">
   <thead><tr><th>Track #</th><th>Title</th><th>Category</th><th>Priority</th><th>Status</th><th>Created</th></tr></thead>

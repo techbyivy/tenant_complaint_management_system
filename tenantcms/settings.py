@@ -98,3 +98,7 @@ LOGOUT_REDIRECT_URL = 'accounts:login'
 # DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL')
 # EMAIL_SSL_KEYFILE = None
 # EMAIL_SSL_CERTFILE = None
+
+MEDIA_ROOT = BASE_DIR / 'media'
+# Prints emails to the terminal until SMTP is configured
+EMAIL_BACKEND = os.getenv('EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend')
