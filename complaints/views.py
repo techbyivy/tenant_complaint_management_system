@@ -1,25 +1,37 @@
 from django.contrib.auth.decorators import login_required, user_passes_test
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib import messages
+from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied
 from django.db.models import Count, Q
 from django.http import FileResponse, Http404
 from django.views.decorators.http import require_POST
 from .models import Complaint, ComplaintUpdate, Attachment
 from .forms import ComplaintForm, ComplaintUpdateForm
-from .services import assign_to_manager, update_status, set_due_date, notify_tenant
+from .services import assign_to_manager, update_status, set_due_date, notify_tenant, notify_assignee
 from .choices import STATUS_CHOICES
+
+User = get_user_model()
+ASSIGNABLE = ['STAFF', 'MANAGER', 'ADMIN']
 
 def is_manager(user): return hasattr(user, 'role') and user.role in ['MANAGER','ADMIN']
 def is_tenant(user): return hasattr(user, 'role') and user.role == 'TENANT'
 
+def visible_complaints(user):
+    if is_manager(user): return Complaint.objects.all()
+    if user.role == 'STAFF': return Complaint.objects.filter(assigned_to=user)
+    return Complaint.objects.filter(tenant=user)
+
+def can_update(user, complaint):
+    return is_manager(user) or (user.role == 'STAFF' and complaint.assigned_to_id == user.id)
+
 @login_required
 def dashboard(request):
-    if is_manager(request.user):
-        stats = Complaint.objects.values('status').annotate(total=Count('id'))
-        recent = Complaint.objects.order_by('-created_at')[:10]
-    else:
-        stats = Complaint.objects.filter(tenant=request.user).values('status').annotate(total=Count('id'))
-        recent = Complaint.objects.filter(tenant=request.user).order_by('-created_at')[:10]
+    qs = visible_complaints(request.user)
+    stats = qs.order_by().values('status').annotate(total=Count('id'))
+    recent = qs.order_by('-created_at')[:10]
+    labels = dict(STATUS_CHOICES)
+    stats = [{**s, 'label': labels.get(s['status'], s['status'])} for s in stats]
     return render(request, 'complaints/dashboard.html', {'stats': stats, 'recent': recent})
 
 @login_required
@@ -42,10 +54,7 @@ def complaint_create(request):
 
 @login_required
 def complaint_list(request):
-    if is_manager(request.user):
-        qs = Complaint.objects.all().order_by('-created_at')
-    else:
-        qs = Complaint.objects.filter(tenant=request.user).order_by('-created_at')
+    qs = visible_complaints(request.user).order_by('-created_at')
     status = request.GET.get('status', '')
     q = request.GET.get('q', '').strip()
     if status:
@@ -55,30 +64,44 @@ def complaint_list(request):
     return render(request, 'complaints/complaint_list.html',
                   {'complaints': qs, 'statuses': STATUS_CHOICES, 'status': status, 'q': q})
 
+def _detail(request, complaint, form=None):
+    managing = is_manager(request.user)
+    return render(request, 'complaints/complaint_detail.html', {
+        'complaint': complaint,
+        'updates': complaint.updates.order_by('-created_at'),
+        'form': form or ComplaintUpdateForm(initial={'status': complaint.status}),
+        'can_update': can_update(request.user, complaint),
+        'can_assign': managing,
+        'assignees': User.objects.filter(role__in=ASSIGNABLE).order_by('role', 'username') if managing else [],
+    })
+
 @login_required
 def complaint_detail(request, pk):
-    complaint = get_object_or_404(Complaint, pk=pk)
-    if is_tenant(request.user) and complaint.tenant != request.user:
-        messages.error(request, "Not authorized.")
-        return redirect('complaints:list')
-    updates = ComplaintUpdate.objects.filter(complaint=complaint).order_by('-created_at')
-    return render(request, 'complaints/complaint_detail.html', {'complaint': complaint, 'updates': updates,
-                   'form': ComplaintUpdateForm(initial={'status': complaint.status})})
+    complaint = get_object_or_404(visible_complaints(request.user), pk=pk)
+    return _detail(request, complaint)
 
 @login_required
 @user_passes_test(is_manager)
 @require_POST
 def complaint_assign(request, pk):
     complaint = get_object_or_404(Complaint, pk=pk)
-    assign_to_manager(complaint, request.user)
-    notify_tenant(complaint, 'email/complaint_ack.txt', 'Complaint acknowledged')
-    messages.info(request, "Complaint acknowledged and assigned to you.")
+    assignee = User.objects.filter(pk=request.POST.get('assignee') or 0, role__in=ASSIGNABLE).first()
+    if not assignee:
+        messages.error(request, "Choose a person to assign.")
+        return redirect('complaints:detail', pk=pk)
+    was_new = complaint.status == 'NEW'
+    assign_to_manager(complaint, assignee)
+    if was_new:
+        notify_tenant(complaint, 'email/complaint_ack.txt', 'Complaint acknowledged')
+    notify_assignee(complaint)
+    messages.success(request, f"Assigned to {assignee.get_full_name() or assignee.username}.")
     return redirect('complaints:detail', pk=pk)
 
 @login_required
-@user_passes_test(is_manager)
 def complaint_update(request, pk):
-    complaint = get_object_or_404(Complaint, pk=pk)
+    complaint = get_object_or_404(visible_complaints(request.user), pk=pk)
+    if not can_update(request.user, complaint):
+        raise PermissionDenied
     form = ComplaintUpdateForm(request.POST or None)
     if request.method == 'POST' and form.is_valid():
         upd = form.save(commit=False)
@@ -90,11 +113,11 @@ def complaint_update(request, pk):
         notify_tenant(complaint, template, 'Complaint update')
         messages.success(request, "Status updated.")
         return redirect('complaints:detail', pk=pk)
-    return render(request, 'complaints/complaint_detail.html', {'complaint': complaint, 'form': form})
+    return _detail(request, complaint, form)
 
 @login_required
 def attachment_download(request, pk):
     item = get_object_or_404(Attachment, pk=pk)
-    if not is_manager(request.user) and item.complaint.tenant != request.user:
+    if not visible_complaints(request.user).filter(pk=item.complaint_id).exists():
         raise Http404
     return FileResponse(item.file.open('rb'), as_attachment=True)

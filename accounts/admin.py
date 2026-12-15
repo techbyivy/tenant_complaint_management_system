@@ -8,5 +8,5 @@ from .models import User
 if not admin.site.is_registered(User):
     @admin.register(User)
     class CustomUserAdmin(UserAdmin):
-        list_display = ('username', 'email', 'unit', 'role')
-        fieldsets = UserAdmin.fieldsets + (('TenantCMS', {'fields': ('role', 'phone', 'unit')}),)
+        list_display = ('username', 'email', 'unit', 'role', 'specialty')
+        fieldsets = UserAdmin.fieldsets + (('TenantCMS', {'fields': ('role', 'phone', 'unit', 'specialty')}),)
